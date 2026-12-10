@@ -18,7 +18,7 @@ services:
           name: fragzuz-remote-db
           property: connectionString
       - key: WEB_ORIGIN
-        value: https://fragzuz-remote-857045.web.app
+        value: https://fragzuz-remote-857045.web.app,https://fragzuzremote.web.app
 databases:
   - name: fragzuz-remote-db
     region: virginia

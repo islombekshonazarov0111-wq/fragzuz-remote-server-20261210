@@ -11,6 +11,8 @@ export function createApp(db) {
     const app = express();
     app.set('trust proxy', 1);
     const origins = (process.env.WEB_ORIGIN || 'http://localhost:5173').split(',');
+    if (origins.includes('https://fragzuz-remote-857045.web.app'))
+        origins.push('https://fragzuzremote.web.app');
     app.use(helmet(), cors({ origin: origins }), express.json({ limit: '64kb' }));
     app.use(rateLimit({ windowMs: 60000, limit: 180 }));
     const loginLimit = rateLimit({ windowMs: 15 * 60000, limit: 10 });
