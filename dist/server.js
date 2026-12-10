@@ -5,6 +5,7 @@ import { rateLimit } from 'express-rate-limit';
 import { createServer } from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
 import { z } from 'zod';
+import { capabilitySchema, authorizeCommand } from './capabilities.js';
 import { hash, secret, uuid, iceServers, commands, passwordValid, passwordHash } from './security.js';
 export function createApp(db) {
     const app = express();
@@ -56,12 +57,12 @@ export function createApp(db) {
     }));
     app.post('/api/logout', endpoint(auth), endpoint(async (req, res) => { await db.query('DELETE FROM auth_sessions WHERE hash=$1', [req.principal.auth]); await endByAuth(req.principal.auth); res.json({ ok: true }); }));
     app.post('/api/pair', rateLimit({ windowMs: 15 * 60000, limit: 10 }), endpoint(async (req, res) => {
-        const b = z.object({ code: z.string().min(20).max(128), name: z.string().min(1).max(80), model: z.string().max(100), android: z.string().max(40) }).parse(req.body);
+        const b = z.object({ code: z.string().min(20).max(128), name: z.string().min(1).max(80), model: z.string().max(100), android: z.string().max(100), platform: z.enum(['android', 'windows']).default('android') }).parse(req.body);
         const r = await db.query('DELETE FROM pairings WHERE hash=$1 AND expires_at>now() RETURNING owner_id', [hash(b.code)]);
         if (!r.rows[0])
             return res.status(403).json({ error: 'Ulash kodi yaroqsiz' });
         const id = uuid(), token = secret(), owner = r.rows[0].owner_id;
-        await db.query('INSERT INTO devices(id,owner_id,token_hash,name,model,android) VALUES($1,$2,$3,$4,$5,$6)', [id, owner, hash(token), b.name, b.model, b.android]);
+        await db.query('INSERT INTO devices(id,owner_id,token_hash,name,model,android,platform) VALUES($1,$2,$3,$4,$5,$6,$7)', [id, owner, hash(token), b.name, b.model, b.android, b.platform]);
         await audit(owner, id, 'device.paired');
         res.json({ id, token });
     }));
@@ -121,7 +122,7 @@ export function createApp(db) {
     }));
     app.post('/api/ticket', endpoint(async (req, res) => { const ticket = secret(); tickets.set(ticket, { principal: req.principal, expires: Date.now() + 30000 }); res.json({ ticket }); }));
     app.get('/api/devices', endpoint(async (req, res) => {
-        const r = await db.query("SELECT id,name,model,android,last_seen,status FROM devices WHERE (owner_id=$1 OR $2='admin') AND revoked=false ORDER BY name", [req.principal.id, req.principal.role]);
+        const r = await db.query("SELECT id,name,model,android,platform,last_seen,status FROM devices WHERE (owner_id=$1 OR $2='admin') AND revoked=false ORDER BY name", [req.principal.id, req.principal.role]);
         res.json(r.rows.map(d => ({ ...d, online: phones.get(d.id)?.readyState === WebSocket.OPEN })));
     }));
     app.post('/api/pairings', endpoint(async (req, res) => { const code = secret(); await db.query("INSERT INTO pairings(hash,owner_id,expires_at) VALUES($1,$2,now()+interval '5 minutes')", [hash(code), req.principal.id]); res.json({ code, expiresIn: 300 }); }));
@@ -160,14 +161,14 @@ export function createApp(db) {
             return res.status(409).json({ error: 'Telefon offline' });
         const id = uuid();
         try {
-            await db.query("INSERT INTO remote_sessions(id,device_id,owner_id,auth_hash,state,expires_at) VALUES($1,$2,$3,$4,'pending',now()+interval '60 seconds')", [id, deviceId, req.principal.id, req.principal.auth]);
+            await db.query("INSERT INTO remote_sessions(id,device_id,owner_id,auth_hash,state,expires_at) VALUES($1,$2,$3,$4,'pending',now()+interval '3 minutes')", [id, deviceId, req.principal.id, req.principal.auth]);
         }
         catch (e) {
             if (e.code === '23505')
                 return res.status(409).json({ error: 'Bu qurilmada seans mavjud' });
             throw e;
         }
-        send(phones.get(deviceId), { type: 'consent', sessionId: id, expiresIn: 60 });
+        send(phones.get(deviceId), { type: 'consent', sessionId: id, expiresIn: 180 });
         await audit(req.principal.id, deviceId, 'session.request');
         res.json({ id, state: 'pending' });
     }));
@@ -221,7 +222,7 @@ export function createApp(db) {
                 }
                 const m = z.object({ type: z.string(), sessionId: z.uuid().optional() }).passthrough().parse(JSON.parse(raw.toString()));
                 if (m.type === 'heartbeat' && p.kind === 'device') {
-                    const status = z.object({ battery: z.number().min(0).max(100), interactive: z.boolean(), locked: z.boolean(), network: z.string().max(80), keepAwake: z.boolean(), accessibility: z.boolean(), autoReconnect: z.boolean() }).parse(m.status);
+                    const status = z.object({ battery: z.number().min(0).max(100), hasBattery: z.boolean().optional(), interactive: z.boolean(), locked: z.boolean(), network: z.string().max(80), keepAwake: z.boolean(), accessibility: z.boolean(), autoReconnect: z.boolean(), source: z.enum(['none', 'screen', 'front', 'back']).optional(), microphone: z.boolean().optional(), capabilities: capabilitySchema.optional() }).parse(m.status);
                     await db.query('UPDATE devices SET last_seen=now(),status=$1 WHERE id=$2', [JSON.stringify(status), p.id]);
                     send(ws, { type: 'heartbeat' });
                     return;
@@ -244,10 +245,11 @@ export function createApp(db) {
                         await end(s);
                         return;
                     }
-                    await db.query("UPDATE remote_sessions SET state='active',expires_at=now()+interval '1 hour' WHERE id=$1", [s.id]);
-                    broadcast(s.owner_id, { type: 'active', sessionId: s.id, deviceId: s.device_id });
-                    send(ws, { type: 'active', sessionId: s.id, iceServers: iceServers() });
-                    await audit(s.owner_id, p.id, 'session.approved');
+                    const capabilities = capabilitySchema.parse(m.capabilities || {});
+                    await db.query("UPDATE remote_sessions SET state='active',capabilities=$2,expires_at=now()+interval '1 hour' WHERE id=$1", [s.id, JSON.stringify(capabilities)]);
+                    broadcast(s.owner_id, { type: 'active', sessionId: s.id, deviceId: s.device_id, capabilities });
+                    send(ws, { type: 'active', sessionId: s.id, capabilities, iceServers: iceServers() });
+                    await audit(s.owner_id, p.id, 'session.approved', { capabilities });
                     return;
                 }
                 if (s.state !== 'active')
@@ -264,6 +266,7 @@ export function createApp(db) {
                 if (m.type === 'command' && p.kind === 'owner') {
                     if (!commands.has(m.command))
                         throw new Error('Command forbidden');
+                    authorizeCommand(m.command, m.args, s.capabilities);
                     const id = z.uuid().parse(m.id);
                     if (pending.size > 1000 || pending.has(id))
                         throw new Error('Too many commands');
