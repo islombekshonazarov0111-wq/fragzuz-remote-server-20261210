@@ -25,3 +25,4 @@ databases:
     plan: free
     databaseName: fragzuz_remote
     user: fragzuz_remote
+    ipAllowList: []
