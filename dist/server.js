@@ -47,6 +47,36 @@ export function createApp(db) {
         res.json({ token });
     }));
     const dummyPassword = passwordHash(secret());
+    const accountInput = z.object({ username: z.string().trim().regex(/^[a-zA-Z0-9_.-]{3,40}$/).transform(v => v.toLowerCase()), password: z.string().min(10).max(256) });
+    app.post('/api/register', rateLimit({ windowMs: 60 * 60000, limit: 5 }), endpoint(async (req, res) => {
+        const b = accountInput.parse(req.body);
+        if ((await db.query('SELECT username FROM admin_accounts WHERE lower(username)=$1', [b.username])).rows.length)
+            return res.status(409).json({ error: 'Bu login band' });
+        const owner = uuid(), key = uuid(), token = secret();
+        try {
+            await db.query(`WITH owner AS (INSERT INTO owners(id,role) VALUES($1,'user') RETURNING id),
+   credential AS (INSERT INTO access_keys(id,owner_id,hash,label,expires_at) SELECT $2,id,$3,'Akkaunt kirishi',now()+interval '10 years' FROM owner RETURNING id,owner_id),
+   account AS (INSERT INTO user_accounts(username,owner_id,password_hash,key_id) SELECT $4,owner_id,$5,id FROM credential RETURNING key_id)
+   INSERT INTO auth_sessions(hash,key_id,expires_at) SELECT $6,key_id,now()+interval '8 hours' FROM account`, [owner, key, hash(secret()), b.username, passwordHash(b.password), hash(token)]);
+        }
+        catch (e) {
+            if (e.code === '23505')
+                return res.status(409).json({ error: 'Bu login band' });
+            throw e;
+        }
+        await audit(owner, null, 'user.registered');
+        res.status(201).json({ token });
+    }));
+    app.post('/api/account/login', loginLimit, endpoint(async (req, res) => {
+        const b = accountInput.parse(req.body);
+        const a = (await db.query("SELECT a.password_hash,a.key_id FROM user_accounts a JOIN owners o ON o.id=a.owner_id JOIN access_keys k ON k.id=a.key_id WHERE a.username=$1 AND o.role='user' AND k.revoked=false AND k.expires_at>now()", [b.username])).rows[0];
+        const valid = passwordValid(b.password, a?.password_hash || dummyPassword);
+        if (!a || !valid)
+            return res.status(401).json({ error: 'Login yoki parol noto‘g‘ri' });
+        const token = secret();
+        await db.query("INSERT INTO auth_sessions(hash,key_id,expires_at) VALUES($1,$2,now()+interval '8 hours')", [hash(token), a.key_id]);
+        res.json({ token });
+    }));
     app.post('/api/admin/login', loginLimit, endpoint(async (req, res) => {
         const { username, password } = z.object({ username: z.string().min(1).max(100), password: z.string().min(1).max(256) }).parse(req.body);
         const a = (await db.query("SELECT a.password_hash,a.key_id FROM admin_accounts a JOIN owners o ON o.id=a.owner_id JOIN access_keys k ON k.id=a.key_id WHERE a.username=$1 AND o.role='admin' AND k.revoked=false AND k.expires_at>now()", [username])).rows[0];
@@ -113,7 +143,7 @@ export function createApp(db) {
         await audit(req.principal.id, null, 'admin.credentials.changed');
         res.json({ ok: true, reauthenticate: true });
     }));
-    app.get('/api/admin/users', endpoint(async (_req, res) => res.json((await db.query("SELECT o.id,o.created_at,count(d.id)::int AS devices FROM owners o LEFT JOIN devices d ON d.owner_id=o.id AND d.revoked=false WHERE o.role='user' GROUP BY o.id ORDER BY o.created_at DESC")).rows)));
+    app.get('/api/admin/users', endpoint(async (_req, res) => res.json((await db.query("SELECT o.id,a.username,o.created_at,count(d.id)::int AS devices FROM owners o LEFT JOIN user_accounts a ON a.owner_id=o.id LEFT JOIN devices d ON d.owner_id=o.id AND d.revoked=false WHERE o.role='user' GROUP BY o.id,a.username ORDER BY o.created_at DESC")).rows)));
     app.post('/api/admin/users', endpoint(async (req, res) => {
         const { days } = z.object({ days: z.number().int().min(1).max(365) }).parse(req.body);
         const id = uuid(), key = secret();
