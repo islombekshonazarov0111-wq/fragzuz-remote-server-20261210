@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: fragzuz-remote-api
+    runtime: node
+    region: virginia
+    plan: free
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /health
+    numInstances: 1
+    envVars:
+      - key: NODE_VERSION
+        value: 22.16.0
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: fragzuz-remote-db
+          property: connectionString
+      - key: WEB_ORIGIN
+        value: https://fragzuz-remote-857045.web.app
+databases:
+  - name: fragzuz-remote-db
+    region: virginia
+    plan: free
+    databaseName: fragzuz_remote
+    user: fragzuz_remote
