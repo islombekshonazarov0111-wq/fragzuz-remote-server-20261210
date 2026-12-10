@@ -22,6 +22,8 @@ export function createApp(db) {
     const send = (ws, data) => { if (ws?.readyState === WebSocket.OPEN)
         ws.send(JSON.stringify(data)); };
     const broadcast = (owner, data) => viewers.get(owner)?.forEach(ws => send(ws, data));
+    const controller = (s, data) => viewers.get(s.owner_id)?.forEach(ws => { if (principals.get(ws)?.auth === s.auth_hash)
+        send(ws, data); });
     async function audit(owner, device, event, detail = {}) { await db.query('INSERT INTO audit(id,owner_id,device_id,event,detail) VALUES($1,$2,$3,$4,$5)', [uuid(), owner, device, event, JSON.stringify(detail)]); }
     async function auth(req, res, next) {
         const token = req.headers.authorization?.replace(/^Bearer /, '');
@@ -174,7 +176,7 @@ export function createApp(db) {
     }));
     app.delete('/api/sessions/:id', endpoint(async (req, res) => { const s = (await db.query("SELECT * FROM remote_sessions WHERE id=$1 AND (owner_id=$2 OR $3='admin')", [z.uuid().parse(req.params.id), req.principal.id, req.principal.role])).rows[0]; if (!s)
         return res.sendStatus(404); await end(s); res.json({ ok: true }); }));
-    async function end(s) { await db.query("UPDATE remote_sessions SET state='ended' WHERE id=$1", [s.id]); send(phones.get(s.device_id), { type: 'ended', sessionId: s.id }); broadcast(s.owner_id, { type: 'ended', sessionId: s.id }); for (const [id, p] of pending)
+    async function end(s) { await db.query("UPDATE remote_sessions SET state='ended' WHERE id=$1", [s.id]); send(phones.get(s.device_id), { type: 'ended', sessionId: s.id }); controller(s, { type: 'ended', sessionId: s.id }); for (const [id, p] of pending)
         if (p.sid === s.id) {
             clearTimeout(p.timer);
             pending.delete(id);
@@ -243,7 +245,7 @@ export function createApp(db) {
                 if (m.type === 'consent' && p.kind === 'device' && s.state === 'pending') {
                     if (m.accepted === true && !m.capabilities) {
                         await end(s);
-                        broadcast(s.owner_id, { type: 'error', code: 'CLIENT_UPGRADE_REQUIRED', deviceId: s.device_id, error: 'Telefonda eski APK ishlayapti. Android 1.1.0 APK’ni yangilang, keyin yangi seans so‘rang.' });
+                        controller(s, { type: 'error', code: 'CLIENT_UPGRADE_REQUIRED', deviceId: s.device_id, error: 'Telefonda eski APK ishlayapti. Android 1.1.0 APK’ni yangilang, keyin yangi seans so‘rang.' });
                         await audit(s.owner_id, p.id, 'session.client_upgrade_required');
                         return;
                     }
@@ -253,7 +255,7 @@ export function createApp(db) {
                     }
                     const capabilities = capabilitySchema.parse(m.capabilities || {});
                     await db.query("UPDATE remote_sessions SET state='active',capabilities=$2,expires_at=now()+interval '1 hour' WHERE id=$1", [s.id, JSON.stringify(capabilities)]);
-                    broadcast(s.owner_id, { type: 'active', sessionId: s.id, deviceId: s.device_id, capabilities });
+                    controller(s, { type: 'active', sessionId: s.id, deviceId: s.device_id, capabilities });
                     send(ws, { type: 'active', sessionId: s.id, capabilities, iceServers: iceServers() });
                     await audit(s.owner_id, p.id, 'session.approved', { capabilities });
                     return;
@@ -264,7 +266,7 @@ export function createApp(db) {
                     const payload = m.type === 'ice' ? { candidate: z.string().max(16000).parse(m.candidate), sdpMid: z.string().nullable().parse(m.sdpMid), sdpMLineIndex: z.number().int().min(0).max(100).parse(m.sdpMLineIndex) } : { sdp: z.string().max(100000).parse(m.sdp) };
                     const msg = { type: m.type, sessionId: s.id, ...payload };
                     if (p.kind === 'device')
-                        broadcast(s.owner_id, msg);
+                        controller(s, msg);
                     else
                         send(phones.get(s.device_id), msg);
                     return;
@@ -276,8 +278,8 @@ export function createApp(db) {
                     const id = z.uuid().parse(m.id);
                     if (pending.size > 1000 || pending.has(id))
                         throw new Error('Too many commands');
-                    const timer = setTimeout(() => { pending.delete(id); broadcast(s.owner_id, { type: 'result', sessionId: s.id, id, ok: false, error: 'Qurilma javob bermadi' }); }, 12000);
-                    pending.set(id, { sid: s.id, timer });
+                    const timer = setTimeout(() => { pending.delete(id); controller(s, { type: 'result', sessionId: s.id, id, ok: false, error: 'Qurilma javob bermadi' }); }, 12000);
+                    pending.set(id, { sid: s.id, command: m.command, timer });
                     send(phones.get(s.device_id), { type: 'command', sessionId: s.id, id, command: m.command, args: m.args || {} });
                     await audit(s.owner_id, s.device_id, 'command.' + m.command);
                     return;
@@ -288,7 +290,9 @@ export function createApp(db) {
                         throw new Error('Unknown command');
                     clearTimeout(item.timer);
                     pending.delete(m.id);
-                    broadcast(s.owner_id, { type: 'result', sessionId: s.id, id: m.id, ok: m.ok === true, data: m.data, error: typeof m.error === 'string' ? m.error.slice(0, 1000) : undefined });
+                    const error = typeof m.error === 'string' ? m.error.slice(0, 1000) : undefined;
+                    controller(s, { type: 'result', sessionId: s.id, id: m.id, ok: m.ok === true, data: m.data, error });
+                    await audit(s.owner_id, s.device_id, 'command.result', { command: item.command, ok: m.ok === true, ...(error ? { error } : {}) });
                     return;
                 }
                 throw new Error('Message forbidden');
