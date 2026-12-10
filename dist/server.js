@@ -241,6 +241,12 @@ export function createApp(db) {
                     return;
                 }
                 if (m.type === 'consent' && p.kind === 'device' && s.state === 'pending') {
+                    if (m.accepted === true && !m.capabilities) {
+                        await end(s);
+                        broadcast(s.owner_id, { type: 'error', code: 'CLIENT_UPGRADE_REQUIRED', deviceId: s.device_id, error: 'Telefonda eski APK ishlayapti. Android 1.1.0 APK’ni yangilang, keyin yangi seans so‘rang.' });
+                        await audit(s.owner_id, p.id, 'session.client_upgrade_required');
+                        return;
+                    }
                     if (m.accepted !== true) {
                         await end(s);
                         return;
