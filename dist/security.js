@@ -17,4 +17,4 @@ export function iceServers() {
     }
     return servers;
 }
-export const commands = new Set(['wake', 'lock', 'keepAwake', 'home', 'back', 'tap', 'swipe', 'text', 'key', 'insertText', 'volume', 'diagnostics', 'quality', 'source', 'microphone']);
+export const commands = new Set(['wake', 'lock', 'keepAwake', 'home', 'back', 'tap', 'swipe', 'pointer', 'text', 'key', 'insertText', 'volume', 'diagnostics', 'quality', 'source', 'microphone']);
