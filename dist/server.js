@@ -256,7 +256,7 @@ export function createApp(db) {
                 }
                 const m = z.object({ type: z.string(), sessionId: z.uuid().optional() }).passthrough().parse(JSON.parse(raw.toString()));
                 if (m.type === 'heartbeat' && p.kind === 'device') {
-                    const status = z.object({ battery: z.number().min(0).max(100), hasBattery: z.boolean().optional(), interactive: z.boolean(), locked: z.boolean(), network: z.string().max(80), keepAwake: z.boolean(), accessibility: z.boolean(), autoReconnect: z.boolean(), source: z.enum(['none', 'screen', 'front', 'back']).optional(), microphone: z.boolean().optional(), capabilities: capabilitySchema.optional() }).parse(m.status);
+                    const status = z.object({ battery: z.number().min(0).max(100), hasBattery: z.boolean().optional(), interactive: z.boolean(), locked: z.boolean(), network: z.string().max(80), keepAwake: z.boolean(), accessibility: z.boolean(), keyboard: z.boolean().optional(), autoReconnect: z.boolean(), source: z.enum(['none', 'screen', 'front', 'back']).optional(), microphone: z.boolean().optional(), capabilities: capabilitySchema.optional() }).parse(m.status);
                     await db.query('UPDATE devices SET last_seen=now(),status=$1 WHERE id=$2', [JSON.stringify(status), p.id]);
                     send(ws, { type: 'heartbeat' });
                     return;
